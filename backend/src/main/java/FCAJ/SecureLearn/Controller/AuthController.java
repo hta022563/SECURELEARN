@@ -100,6 +100,9 @@ public class AuthController {
 
         String normalizedEmail = request.getEmail().trim().toLowerCase();
         try {
+            if(!authService.isAccountEnabled(normalizedEmail)){
+                return ResponseEntity.status(401).body(Map.of("error", "Account is not enabled"));
+            }
             AuthenticationResultType tokens = authService.login(normalizedEmail, request.getPassword());
             // LogInterceptor reads this attribute because there is no JWT yet during login
             servletRequest.setAttribute("username", normalizedEmail);

@@ -1,0 +1,13 @@
+curl.exe ^"http://localhost:8080/api/v1/lesson/e46049a6-47ce-47d9-8311-517bd14b0549/segment/4?token=ZTQ2MDQ5YTYtNDdjZS00N2Q5LTgzMTEtNTE3YmQxNGIwNTQ5OjE5MGFjNTZjLWEwYTEtNzA0MC00ZjdkLWNiZGY2ZTk5OGM5ZjoxNzk1NzgwMjY2.g8Y3nLh1KLNnR6QpfKiaNHErj-BggbuLO1Nt0rX6xcI^" ^
+  -H ^"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0^" ^
+  -H ^"Accept: */*^" ^
+  -H ^"Accept-Language: en-US,en;q=0.9^" ^
+  -H ^"Accept-Encoding: gzip, deflate, br, zstd^" ^
+  -H ^"Authorization: Bearer eyJraWQiOiJJN2NjWnNZTHB2R1ZCQi9vR2tDWlVWcGNjeVZ4V2s1OS9nRDZsSHFzdFBnPSIsImFsZyI6IlJTMjU2In0.eyJzdWIiOiIxOTBhYzU2Yy1hMGExLTcwNDAtNGY3ZC1jYmRmNmU5OThjOWYiLCJjb2duaXRvOmdyb3VwcyI6WyJTVFVERU5UIl0sImFtciI6WyJwd2QiXSwiaXNzIjoiaHR0cHM6Ly9jb2duaXRvLWlkcC5hcC1zb3V0aGVhc3QtMS5hbWF6b25hd3MuY29tL2FwLXNvdXRoZWFzdC0xX29jbjIzdGczSyIsImNsaWVudF9pZCI6IjMwODJnM2o4MTI1c3IxZDdtNm9qYmluZ2I0Iiwib3JpZ2luX2p0aSI6IjgwNzY1ZmZlLTVlMzEtNDlhOS1iYjk4LWExNjNkZjA1OTk1YiIsImFjciI6InVybjpjb2duaXRvOmxvYToxIiwiZXZlbnRfaWQiOiJhMzIxYWUwZS05MjE1LTRiYmItYjhjOS02YjlmODFlNmNmNDUiLCJ0b2tlbl91c2UiOiJhY2Nlc3MiLCJzY29wZSI6ImF3cy5jb2duaXRvLnNpZ25pbi51c2VyLmFkbWluIiwiYXV0aF90aW1lIjoxNzk1NzczMDYwLCJleHAiOjE3OTU3NzY2NjAsImlhdCI6MTc5NTc3MzA2MSwianRpIjoiODY5NzBlMTItMDQ4NS00MDE3LTg0ZGItYjQ1ZjYyMWZiZTc4IiwidXNlcm5hbWUiOiIxOTBhYzU2Yy1hMGExLTcwNDAtNGY3ZC1jYmRmNmU5OThjOWYifQ.xrYOAWr5lvVaTJEXBMiMh9AaCZg3tIC-44ScXVyl4siEbc6StnH-i8TndLY7OJE0Dv8nDNQvbWzjW-thH--1hnXw4GA1OEARzsjOloLGFpTG3oz2uGSrhrlwsvF1nu-mDoX1VqF9SqeHQ_ypwzvtYKkrz57obvUYGGVKOrCQGnjeH2Qcek2UjLHt5wkQhpfST6qByd2ryLaIMzwO72hk1IcwY4D0FhvGoUez79cjMJNNL0YEXiqGBs1mtj8aqNL4cGICd_R1BhTuY4UI8qjIKbeS-xHmDXPw3EQRGE5dtMqAvcDltWhpeX6RaBY5HcX9hYKTSm8eLAZRj9nPhJwKKA^" ^
+  -H ^"X-Device-Fingerprint: c39d2a169dd54c2b6f96b2c14c77c997^" ^
+  -H ^"Origin: http://localhost:3000^" ^
+  -H ^"Connection: keep-alive^" ^
+  -H ^"Referer: http://localhost:3000/^" ^
+  -H ^"Sec-Fetch-Dest: empty^" ^
+  -H ^"Sec-Fetch-Mode: cors^" ^
+  -H ^"Sec-Fetch-Site: same-site^"

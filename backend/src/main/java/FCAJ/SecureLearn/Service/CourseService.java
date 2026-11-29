@@ -62,7 +62,7 @@ public class CourseService {
         return course;
     }
     
-    public List<Course> getOwnedrCourse(String email){
+    public List<Course> getOwnedCourse(String email){
         List<Course> ownedCourse = new ArrayList();
         List<Course> allCourse = getAllCourses();
         for(Course course : allCourse){

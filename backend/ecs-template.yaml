@@ -3,7 +3,9 @@ Description: >
   SecureLearn backend on ECS Fargate behind an Application Load Balancer (the HUB box of the
   architecture diagram). One container runs every API group (the whole Spring Boot app, as in
   local docker-compose). Videos are transcoded by AWS Elemental MediaConvert, not FFmpeg.
-  CloudFront, WAF and Route 53 are not part of this template yet.
+  The React frontend is served from a private S3 bucket through CloudFront, and CloudFront also
+  forwards /api/* to the ALB, so the browser sees one HTTPS origin (no mixed content, no CORS).
+  WAF and Route 53 are not part of this template yet.
 
 # ---------------------------------------------------------------------------
 # Before the first deploy (region ap-southeast-1):
@@ -15,6 +17,8 @@ Description: >
 #   2. Run backend/db/*.sql on the database (the app does not change the schema: ddl-auto=none).
 #   3. Deploy with DesiredCount=0 (creates the ECR repository), push the image, then update the
 #      stack with DesiredCount=1. The service cannot start before an image exists.
+#   4. Frontend: run client/deploy-cloudfront.ps1 (builds with API base /api/v1, uploads to the
+#      FrontendBucket output, invalidates the distribution). Open the FrontendUrl output.
 # ---------------------------------------------------------------------------
 
 Parameters:
@@ -45,11 +49,18 @@ Parameters:
     Type: String
     Default: '2048'
     AllowedValues: ['1024', '2048', '3072', '4096']
+  UseMockPayment:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'true'
+    Description: >
+      true = payments go to the pay-sandbox MoMo simulator running next to the backend (no real
+      money, the MoMo test environment refuses our requests). false = real MoMo via UseMomoSecret.
   UseMomoSecret:
     Type: String
     AllowedValues: ['true', 'false']
     Default: 'false'
-    Description: true once securelearn/momo exists; until then payment gets placeholder values and will not work
+    Description: Only when UseMockPayment=false. true once securelearn/momo exists; until then payment gets placeholder values and will not work
   CognitoPoolId:
     Type: String
     Default: ap-southeast-1_ocn23tg3K
@@ -63,10 +74,19 @@ Parameters:
   VideoBucketName:
     Type: String
     Default: secure-learn-fcaj-2026-video
+  AlbOnlyFromCloudFront:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: >
+      true = the ALB accepts traffic only from CloudFront (nobody can skip CloudFront/WAF by calling
+      the ALB DNS name). Keep false while localhost dev or the old frontend still call the ALB directly.
 
 Conditions:
   HasRdsSg: !Not [!Equals [!Ref RdsSecurityGroupId, '']]
-  MomoOn: !Equals [!Ref UseMomoSecret, 'true']
+  AlbLocked: !Equals [!Ref AlbOnlyFromCloudFront, 'true']
+  MockOn: !Equals [!Ref UseMockPayment, 'true']
+  MomoOn: !And [!Not [!Condition MockOn], !Equals [!Ref UseMomoSecret, 'true']]
 
 Resources:
   # --------------------------- image + cluster ---------------------------
@@ -94,17 +114,95 @@ Resources:
       RetentionInDays: 14
 
   # --------------------------- network ---------------------------
-  # Internet -> ALB on 80. HTTP only: HTTPS needs a certificate/domain; CloudFront will add it later.
+  # -> ALB on 80. HTTP only: browsers talk HTTPS to CloudFront, CloudFront talks HTTP to the ALB.
+  # With AlbOnlyFromCloudFront=true only CloudFront's origin-facing IPs (AWS-managed prefix list) get in.
   AlbSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: SecureLearn ALB - HTTP from anywhere
+      GroupDescription: SecureLearn ALB - HTTP
       VpcId: !Ref VpcId
       SecurityGroupIngress:
-        - IpProtocol: tcp
-          FromPort: 80
-          ToPort: 80
-          CidrIp: 0.0.0.0/0
+        - !If
+          - AlbLocked
+          - IpProtocol: tcp
+            FromPort: 80
+            ToPort: 80
+            SourcePrefixListId: !GetAtt CloudFrontOriginPrefixList.PrefixListId
+            Description: CloudFront origin-facing
+          - IpProtocol: tcp
+            FromPort: 80
+            ToPort: 80
+            CidrIp: 0.0.0.0/0
+
+  # Looks up the ID of com.amazonaws.global.cloudfront.origin-facing (it differs per region).
+  CloudFrontOriginPrefixList:
+    Type: Custom::PrefixListLookup
+    Condition: AlbLocked
+    Properties:
+      ServiceToken: !GetAtt PrefixListLookupFunction.Arn
+      ServiceTimeout: 120            # fail after 2 min instead of CloudFormation's default 1 hour
+      PrefixListName: com.amazonaws.global.cloudfront.origin-facing
+
+  PrefixListLookupFunction:
+    Type: AWS::Lambda::Function
+    Condition: AlbLocked
+    Properties:
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 30
+      Role: !GetAtt PrefixListLookupRole.Arn
+      Code:
+        # Answers CloudFormation itself (PUT to the presigned ResponseURL) instead of importing
+        # cfnresponse, which the current Python runtimes no longer provide.
+        ZipFile: |
+          import json, urllib.request, boto3
+          def respond(event, status, data=None, physical_id=None, reason=''):
+              body = json.dumps({
+                  'Status': status, 'Reason': reason[:200],
+                  'PhysicalResourceId': physical_id or event.get('PhysicalResourceId') or event['LogicalResourceId'],
+                  'StackId': event['StackId'], 'RequestId': event['RequestId'],
+                  'LogicalResourceId': event['LogicalResourceId'], 'Data': data or {}}).encode()
+              req = urllib.request.Request(event['ResponseURL'], data=body, method='PUT',
+                                           headers={'Content-Type': '', 'Content-Length': str(len(body))})
+              urllib.request.urlopen(req, timeout=10)
+          def handler(event, context):
+              try:
+                  if event['RequestType'] == 'Delete':
+                      return respond(event, 'SUCCESS')
+                  name = event['ResourceProperties']['PrefixListName']
+                  pl = boto3.client('ec2').describe_managed_prefix_lists(
+                      Filters=[{'Name': 'prefix-list-name', 'Values': [name]}])['PrefixLists'][0]
+                  respond(event, 'SUCCESS', {'PrefixListId': pl['PrefixListId']}, pl['PrefixListId'])
+              except Exception as e:
+                  respond(event, 'FAILED', reason=str(e))
+
+  PrefixListLookupRole:
+    Type: AWS::IAM::Role
+    Condition: AlbLocked
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: describe-prefix-lists
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Describe* calls have no resource-level control, so this must be *. Read-only.
+              - Effect: Allow
+                Action: ec2:DescribeManagedPrefixLists
+                Resource: '*'
+              # Its own log group only (instead of AWSLambdaBasicExecutionRole, which allows every group).
+              # The function keeps its generated name <stack>-PrefixListLookupFunction-<random>, so the
+              # group is matched by that prefix. Don't give it a fixed FunctionName: renaming replaces
+              # the function, its ARN changes, and CloudFormation refuses to change the custom
+              # resource's ServiceToken ("Modifying service token is not allowed").
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-PrefixListLookupFunction-*:*
 
   # Tasks have public IPs (so they reach Cognito, S3, MediaConvert, DynamoDB without a NAT
   # gateway), but this group only lets the ALB in. Nothing on the internet can call them directly.
@@ -118,6 +216,13 @@ Resources:
           FromPort: 8080
           ToPort: 8080
           SourceSecurityGroupId: !Ref AlbSecurityGroup
+        - !If
+          - MockOn
+          - IpProtocol: tcp          # pay-sandbox container, also ALB-only
+            FromPort: 4242
+            ToPort: 4242
+            SourceSecurityGroupId: !Ref AlbSecurityGroup
+          - !Ref AWS::NoValue
 
   RdsIngressFromService:
     Type: AWS::EC2::SecurityGroupIngress
@@ -165,8 +270,156 @@ Resources:
         - Type: forward
           TargetGroupArn: !Ref TargetGroup
 
+  # Mock MoMo: only /momo/* (create API, hosted pay page) reaches pay-sandbox. Its dashboard and
+  # /__sandbox admin API (change settings, fire fake IPNs) are never routed, so they stay private.
+  PaySandboxTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Condition: MockOn
+    Properties:
+      VpcId: !Ref VpcId
+      TargetType: ip
+      Protocol: HTTP
+      Port: 4242
+      HealthCheckPath: /               # redirects to /dashboard/
+      Matcher: { HttpCode: '200-399' }
+      HealthCheckIntervalSeconds: 30
+      TargetGroupAttributes:
+        - Key: deregistration_delay.timeout_seconds
+          Value: '10'
+
+  PaySandboxListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: MockOn
+    Properties:
+      ListenerArn: !Ref Listener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig: { Values: ['/momo/*'] }
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref PaySandboxTargetGroup
+
+  # --------------------------- frontend (S3 + CloudFront) ---------------------------
+  # Private bucket: only this distribution can read it (Origin Access Control), never the public.
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub ${FrontendBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}
+
+  FrontendOac:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-frontend
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # React Router paths (/vi/student/...) are not files in S3. Anything without a file extension
+  # gets index.html, like nginx's try_files. Only on the S3 behavior, so API 404s stay API 404s
+  # (a CustomErrorResponse 404 -> index.html would also rewrite errors coming from /api/*).
+  SpaRewriteFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Sub ${AWS::StackName}-spa-rewrite
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Serve index.html for client-side routes
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          var last = request.uri.split('/').pop();
+          if (last.indexOf('.') === -1) {
+            request.uri = '/index.html';
+          }
+          return request;
+        }
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: SecureLearn frontend + API
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_200          # includes Asia (Singapore, Vietnam viewers), not South America/Oceania
+        Origins:
+          - Id: frontend-s3
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt FrontendOac.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''      # empty = use the OAC above, not the legacy OAI
+          - Id: backend-alb
+            DomainName: !GetAtt LoadBalancer.DNSName
+            CustomOriginConfig:
+              OriginProtocolPolicy: http-only   # the ALB has no certificate; viewer side is still HTTPS
+              HTTPPort: 80
+              OriginReadTimeout: 60
+        DefaultCacheBehavior:
+          TargetOriginId: frontend-s3
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6           # Managed-CachingOptimized
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # Managed-SecurityHeadersPolicy (HSTS, nosniff, frame options...)
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt SpaRewriteFunction.FunctionMetadata.FunctionARN
+        CacheBehaviors:
+          # Everything the backend serves, including manifest/key/segments. Never cached: responses
+          # depend on the JWT / playback token, and a cached content.key would skip the entitlement check.
+          - PathPattern: /api/*
+            TargetOriginId: backend-alb
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            Compress: true
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad         # Managed-CachingDisabled
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader (Authorization, query strings, cookies)
+          # Mock MoMo. pay-sandbox builds payUrl from the Host header it receives, so this behavior
+          # forwards the viewer's Host (the CloudFront domain) instead of the ALB's: otherwise the
+          # browser would be sent to the ALB address.
+          - !If
+            - MockOn
+            - PathPattern: /momo/*
+              TargetOriginId: backend-alb
+              ViewerProtocolPolicy: redirect-to-https
+              AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+              CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad         # Managed-CachingDisabled
+              OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3 # Managed-AllViewer (includes Host)
+            - !Ref AWS::NoValue
+
   # --------------------------- IAM ---------------------------
   # Used by ECS itself to start the task: pull the image, write logs, read the secrets.
+  # Written out instead of AmazonECSTaskExecutionRolePolicy, which allows pulling from every ECR
+  # repository and writing to every log group in the account.
   ExecutionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -176,16 +429,36 @@ Resources:
           - Effect: Allow
             Principal: { Service: ecs-tasks.amazonaws.com }
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
       Policies:
-        - PolicyName: read-securelearn-secrets
+        - PolicyName: start-securelearn-task
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
+              # Docker login to ECR. This action has no resource-level control, so it must be *.
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              # Pull the backend image, from this stack's repository only. (The pay-sandbox
+              # sidecar comes from ECR Public, which needs no permission.)
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Resource: !GetAtt Repository.Arn
+              # awslogs driver: streams in this task's log group only (the group itself is a resource above)
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:${LogGroup}:log-stream:*
+              # Only the secrets the task definition injects. Secret ARNs end in -<6 random chars>,
+              # hence -??????. securelearn/r2 and securelearn/r2-model-reader are deliberately not here.
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/*
+                Resource:
+                  - !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/database-??????
+                  - !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/cognito-??????
+                  - !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/playback-??????
+                  - !If
+                    - MomoOn
+                    - !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/momo-??????
+                    - !Ref AWS::NoValue
 
   # Used by the app inside the container. The union of what the Lambda groups had, since one
   # container now runs all of them.
@@ -222,6 +495,13 @@ Resources:
               - Effect: Allow
                 Action: dynamodb:Query
                 Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/AccessLog/index/LogInADay
+              # RevocationFilter: one GetItem by sub per request (cached 5 s) to reject revoked tokens.
+              # Read-only, one action, one table: writes come from the revoke-writer Lambda and the
+              # anomaly Lambda, never from this app. Not narrowed by key (dynamodb:LeadingKeys),
+              # because the app must look up any user's sub.
+              - Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/RevokedUsers
               # AIController reads the last 24 h of anomaly alerts via the StatusTime index
               - Effect: Allow
                 Action: dynamodb:Query
@@ -304,18 +584,28 @@ Resources:
             - { Name: JAVA_TOOL_OPTIONS, Value: '-XX:MaxRAMPercentage=75' }
             - { Name: AWS_REGION, Value: !Ref AWS::Region }
             - { Name: COGNITO_POOL_ID, Value: !Ref CognitoPoolId }
-            - { Name: CORS_ALLOWED_ORIGINS, Value: !Ref CorsAllowedOrigins }
+            # The CloudFront site calls /api/* on its own origin (no CORS needed); listed anyway so
+            # a direct call to the ALB from the CloudFront page would also pass.
+            - { Name: CORS_ALLOWED_ORIGINS, Value: !Sub '${CorsAllowedOrigins},https://${Distribution.DomainName}' }
             - { Name: S3_BUCKET_NAME, Value: !Ref VideoBucketName }
             - { Name: VIDEO_PROCESSOR, Value: mediaconvert }
             - { Name: MEDIACONVERT_ROLE_ARN, Value: !GetAtt MediaConvertRole.Arn }
-            # Manifest/key/segment URLs handed to the player. Change to the CloudFront URL later.
-            - { Name: PUBLIC_BASE_URL, Value: !Sub 'http://${LoadBalancer.DNSName}' }
+            # Manifest/key/segment URLs handed to the player. Must be HTTPS (CloudFront), or an
+            # HTTPS page's hls.js requests are blocked as mixed content.
+            - { Name: PUBLIC_BASE_URL, Value: !Sub 'https://${Distribution.DomainName}' }
             # Schema is changed by the SQL files in backend/db, never by Hibernate in AWS.
             - { Name: SPRING_JPA_HIBERNATE_DDL_AUTO, Value: none }
-            - { Name: MOMO_URL, Value: !Ref MomoUrl }
-            - !If [MomoOn, !Ref AWS::NoValue, { Name: MOMO_PARTNER_CODE, Value: unused }]
-            - !If [MomoOn, !Ref AWS::NoValue, { Name: MOMO_ACCESS_KEY, Value: unused }]
-            - !If [MomoOn, !Ref AWS::NoValue, { Name: MOMO_SECRET_KEY, Value: unused }]
+            # Mock: through CloudFront (not localhost:4242) so payUrl comes back with the public domain.
+            - { Name: MOMO_URL, Value: !If [MockOn, !Sub 'https://${Distribution.DomainName}/momo', !Ref MomoUrl] }
+            # Where MoMo sends the student's browser after paying (a frontend page) and where MoMo's
+            # servers POST the payment result (IPN). Both must be public: localhost defaults never arrive.
+            - { Name: MOMO_REDIRECT_URL, Value: !Sub 'https://${Distribution.DomainName}/vi/student/courses' }
+            - { Name: MOMO_IPN_URL,      Value: !Sub 'https://${Distribution.DomainName}/api/momo/ipn' }
+            # Mock: pay-sandbox's built-in test keys (published in the package, not secret; it has no
+            # option to change them). Real MoMo: from Secrets Manager below. Neither: placeholders.
+            - !If [MomoOn, !Ref AWS::NoValue, { Name: MOMO_PARTNER_CODE, Value: !If [MockOn, MOMOSBX00001, unused] }]
+            - !If [MomoOn, !Ref AWS::NoValue, { Name: MOMO_ACCESS_KEY, Value: !If [MockOn, paysandboxmomoaccess, unused] }]
+            - !If [MomoOn, !Ref AWS::NoValue, { Name: MOMO_SECRET_KEY, Value: !If [MockOn, paysandboxmomosecretkey000000001, unused] }]
           # Read by ECS (ExecutionRole) at task start: <secret ARN>:<JSON key>::
           Secrets:
             - { Name: SPRING_DATASOURCE_URL,      ValueFrom: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/database:SPRING_DATASOURCE_URL::' }
@@ -326,6 +616,24 @@ Resources:
             - !If [MomoOn, { Name: MOMO_PARTNER_CODE, ValueFrom: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/momo:MOMO_PARTNER_CODE::' }, !Ref AWS::NoValue]
             - !If [MomoOn, { Name: MOMO_ACCESS_KEY,   ValueFrom: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/momo:MOMO_ACCESS_KEY::' }, !Ref AWS::NoValue]
             - !If [MomoOn, { Name: MOMO_SECRET_KEY,   ValueFrom: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:securelearn/momo:MOMO_SECRET_KEY::' }, !Ref AWS::NoValue]
+        # Mock MoMo gateway (same image as local docker-compose, pulled from ECR Public to avoid
+        # Docker Hub's rate limit). Not essential: if it crashes the backend keeps running.
+        # Orders live in its memory, so a task restart drops payments in progress.
+        - !If
+          - MockOn
+          - Name: paysandbox
+            Image: public.ecr.aws/docker/library/node:22-alpine
+            Essential: false
+            Command: [npx, --yes, pay-sandbox@0.1.2, --host, 0.0.0.0]
+            PortMappings:
+              - ContainerPort: 4242
+            LogConfiguration:
+              LogDriver: awslogs
+              Options:
+                awslogs-group: !Ref LogGroup
+                awslogs-region: !Ref AWS::Region
+                awslogs-stream-prefix: paysandbox
+          - !Ref AWS::NoValue
 
   Service:
     Type: AWS::ECS::Service
@@ -352,10 +660,25 @@ Resources:
         - ContainerName: backend
           ContainerPort: 8080
           TargetGroupArn: !Ref TargetGroup
+        - !If
+          - MockOn
+          - ContainerName: paysandbox
+            ContainerPort: 4242
+            TargetGroupArn: !Ref PaySandboxTargetGroup
+          - !Ref AWS::NoValue
 
 Outputs:
+  FrontendUrl:
+    Description: The site. API is the same origin at /api/v1
+    Value: !Sub https://${Distribution.DomainName}
+  FrontendBucketName:
+    Description: Upload target for client/dist (deploy-cloudfront.ps1)
+    Value: !Ref FrontendBucket
+  DistributionId:
+    Description: For cache invalidations after a frontend upload
+    Value: !Ref Distribution
   ApiUrl:
-    Description: Backend base URL (frontend VITE_API_URL = this + /api/v1)
+    Description: Direct ALB URL (localhost dev; blocked when AlbOnlyFromCloudFront=true)
     Value: !Sub http://${LoadBalancer.DNSName}
   RepositoryUri:
     Description: docker tag/push target

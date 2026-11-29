@@ -11,6 +11,8 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfigurationSource;
 
 import FCAJ.SecureLearn.Controller.CognitoLogoutHandler;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 
 /**
  * Security configuration with two filter chains:
@@ -33,16 +35,19 @@ public class SecurityConfiguration {
     private final CognitoJwtAuthenticationConverter cognitoJwtAuthenticationConverter;
     private final ApiAuthenticationEntryPoint apiAuthenticationEntryPoint;
     private final ApiAccessDeniedHandler apiAccessDeniedHandler;
+    private final DynamoDbClient dynamoDbClient;
 
     public SecurityConfiguration(
             CorsConfigurationSource corsConfigurationSource,
             CognitoJwtAuthenticationConverter cognitoJwtAuthenticationConverter,
             ApiAuthenticationEntryPoint apiAuthenticationEntryPoint,
-            ApiAccessDeniedHandler apiAccessDeniedHandler) {
+            ApiAccessDeniedHandler apiAccessDeniedHandler,
+            DynamoDbClient dynamoDbClient) {
         this.corsConfigurationSource = corsConfigurationSource;
         this.cognitoJwtAuthenticationConverter = cognitoJwtAuthenticationConverter;
         this.apiAuthenticationEntryPoint = apiAuthenticationEntryPoint;
         this.apiAccessDeniedHandler = apiAccessDeniedHandler;
+        this.dynamoDbClient = dynamoDbClient;
     }
 
     /**
@@ -56,6 +61,8 @@ public class SecurityConfiguration {
             .securityMatcher("/api/**")
             .cors(cors -> cors.configurationSource(corsConfigurationSource))
             .csrf(csrf -> csrf.disable())
+            .addFilterAfter(new RevocationFilter(dynamoDbClient,apiAuthenticationEntryPoint), BearerTokenAuthenticationFilter.class)
+            
 
             // JWT resource server — validates tokens against Cognito JWKS
             .oauth2ResourceServer(oauth2 -> oauth2

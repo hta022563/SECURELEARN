@@ -86,7 +86,7 @@ public class CourseController {
     
     @GetMapping("/courses")
     public ResponseEntity<List<Course>> getCourse(@AuthenticationPrincipal Jwt jwt) {
-        List<Course> courses = courseService.getAllCourses();
+        List<Course> courses = courseService.getOwnedCourse(jwt.getClaimAsString("username"));
         return ResponseEntity.ok(courses);
     }
 

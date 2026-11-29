@@ -735,5 +735,8 @@
     "modal_btn_confirm": "Confirm Revocation",
     "toast_revoked_success": "Revoked all lecture video access permissions for student {{id}} ({{email}})!",
     "toast_revoked_title": "Access Revoked"
+  },
+  "payment": {
+    "mock_notice": "Demo mode: pressing the button sends you to a mock payment service (a MoMo simulator). No real money is charged."
   }
 }
