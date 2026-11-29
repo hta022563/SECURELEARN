@@ -1,0 +1,214 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  SecureLearn - revoked-user list. Any AdminDisableUser / AdminUserGlobalSignOut on the
+  user pool (console, CLI, backend, anomaly Lambda) is recorded by CloudTrail, matched by
+  EventBridge, and written to the RevokedUsers table as {sub, revokedAt, ttl}. The Spring
+  backend (filter not built yet) will reject tokens whose iat <= revokedAt.
+
+Parameters:
+  UserPoolId:
+    Type: String
+    Default: ap-southeast-1_ocn23tg3K
+  TtlSeconds:
+    Type: Number
+    Default: 3600
+    Description: >
+      How long a row is kept after revokedAt. Must be >= the access token lifetime
+      (currently 5 min); 1 h leaves room if the lifetime is raised again.
+  CreateTrail:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >
+      EventBridge only receives "AWS API Call via CloudTrail" events when a trail with
+      logging is on. Set false if the account already has one.
+
+Conditions:
+  MakeTrail: !Equals [!Ref CreateTrail, 'true']
+
+Resources:
+  RevokedUsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: RevokedUsers
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: sub, AttributeType: S }
+      KeySchema:
+        - { AttributeName: sub, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # ------------------------------------------------------------------ CloudTrail
+  TrailBucket:
+    Type: AWS::S3::Bucket
+    Condition: MakeTrail
+    Properties:
+      BucketName: !Sub securelearn-cloudtrail-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire-logs, Status: Enabled, ExpirationInDays: 30 }
+
+  TrailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: MakeTrail
+    Properties:
+      Bucket: !Ref TrailBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AclCheck
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt TrailBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceArn: !Sub arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/securelearn-trail
+          - Sid: Write
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub ${TrailBucket.Arn}/AWSLogs/${AWS::AccountId}/*
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceArn: !Sub arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/securelearn-trail
+
+  Trail:
+    Type: AWS::CloudTrail::Trail
+    Condition: MakeTrail
+    DependsOn: TrailBucketPolicy
+    Properties:
+      TrailName: securelearn-trail
+      S3BucketName: !Ref TrailBucket
+      IsLogging: true
+      IsMultiRegionTrail: false
+      IncludeGlobalServiceEvents: false
+      EventSelectors:
+        - { ReadWriteType: WriteOnly, IncludeManagementEvents: true }
+
+  # ------------------------------------------------------------------ Lambda
+  RevokeFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: revoke-writer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Its own log group only (instead of AWSLambdaBasicExecutionRole, which allows every group)
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/securelearn-revoke-writer:*
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt RevokedUsersTable.Arn
+              - Effect: Allow
+                Action: cognito-idp:AdminGetUser
+                Resource: !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${UserPoolId}
+
+  RevokeFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: securelearn-revoke-writer
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 10
+      MemorySize: 128
+      Role: !GetAtt RevokeFunctionRole.Arn
+      Environment:
+        Variables:
+          REVOKED_TABLE: !Ref RevokedUsersTable
+          COGNITO_USER_POOL_ID: !Ref UserPoolId
+          TTL_SECONDS: !Ref TtlSeconds
+      Code:
+        ZipFile: |
+          import json, os
+          from datetime import datetime
+          import boto3
+
+          ddb = boto3.client("dynamodb")
+          cognito = boto3.client("cognito-idp")
+          HIDDEN = "HIDDEN_DUE_TO_SECURITY_REASONS"
+
+          def find_sub(detail):
+              # Prefer the sub Cognito puts in additionalEventData; else look the user up.
+              sub = (detail.get("additionalEventData") or {}).get("sub")
+              if sub and sub != HIDDEN:
+                  return sub
+              username = (detail.get("requestParameters") or {}).get("username")
+              if not username or username == HIDDEN:
+                  return None
+              resp = cognito.admin_get_user(UserPoolId=os.environ["COGNITO_USER_POOL_ID"], Username=username)
+              attrs = {a["Name"]: a["Value"] for a in resp.get("UserAttributes", [])}
+              return attrs.get("sub", resp.get("Username"))
+
+          def handler(event, context):
+              detail = event.get("detail", {})
+              sub = find_sub(detail)
+              if not sub:
+                  # Neither field usable: log the event so the shape can be checked.
+                  print("[revoke] no sub in event: " + json.dumps(detail, default=str))
+                  return
+              # revokedAt = when the call happened, not when this Lambda ran (CloudTrail lags).
+              revoked_at = int(datetime.fromisoformat(detail["eventTime"].replace("Z", "+00:00")).timestamp())
+              ttl = revoked_at + int(os.environ["TTL_SECONDS"])
+              try:
+                  # Only move revokedAt forward, so a late duplicate never loosens the check.
+                  ddb.put_item(
+                      TableName=os.environ["REVOKED_TABLE"],
+                      Item={"sub": {"S": sub}, "revokedAt": {"N": str(revoked_at)},
+                            "ttl": {"N": str(ttl)}, "source": {"S": detail.get("eventName", "?")}},
+                      ConditionExpression="attribute_not_exists(#s) OR revokedAt < :t",
+                      ExpressionAttributeNames={"#s": "sub"},
+                      ExpressionAttributeValues={":t": {"N": str(revoked_at)}},
+                  )
+                  print(f"[revoke] {detail.get('eventName')} sub={sub} revokedAt={revoked_at}")
+              except ddb.exceptions.ConditionalCheckFailedException:
+                  print(f"[revoke] sub={sub} already has a newer revokedAt, skipped")
+
+  RevokeRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: securelearn-cognito-revoke
+      Description: Cognito disable / global sign-out on the SecureLearn pool
+      EventPattern:
+        source: [aws.cognito-idp]
+        detail-type: [AWS API Call via CloudTrail]
+        detail:
+          eventSource: [cognito-idp.amazonaws.com]
+          eventName: [AdminDisableUser, AdminUserGlobalSignOut]
+          errorCode: [{ exists: false }]
+          requestParameters:
+            userPoolId: [!Ref UserPoolId]
+      Targets:
+        - { Id: revoke-writer, Arn: !GetAtt RevokeFunction.Arn }
+
+  RevokeRulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref RevokeFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt RevokeRule.Arn
+
+Outputs:
+  TableName:
+    Value: !Ref RevokedUsersTable
+  TableArn:
+    Value: !GetAtt RevokedUsersTable.Arn
+  FunctionName:
+    Value: !Ref RevokeFunction

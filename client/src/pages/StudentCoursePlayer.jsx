@@ -25,6 +25,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import SecureVideoPlayer from '../components/SecureVideoPlayer';
+import MockPaymentNotice from '../components/MockPaymentNotice';
 import {
   checkCourseAccess,
   fetchMyEnrollments,
@@ -547,6 +548,7 @@ export default function StudentCoursePlayer() {
           )}
 
           <div className="flex flex-col gap-2.5">
+            {!enrollmentPaymentInfo && <MockPaymentNotice price={currentCourse?.Price} />}
             {enrollmentPaymentInfo ? (
               <button
                 type="button"

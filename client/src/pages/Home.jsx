@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate, Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import MockPaymentNotice from '../components/MockPaymentNotice';
 import {
   Lock,
   Play,
@@ -1213,6 +1214,10 @@ export default function Home() {
                   </span>
                 </div>
               </>
+            )}
+
+            {isAuthenticated && !enrollmentPaymentInfo && (
+              <MockPaymentNotice price={blockedModalCourse?.Price ?? blockedModalCourse?.price} />
             )}
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 flex-wrap">

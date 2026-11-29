@@ -1,0 +1,67 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadModelFromS3",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::securelearn-models-572805506601/models/*"
+    },
+    {
+      "Sid": "ReadAccessLog",
+      "Effect": "Allow",
+      "Action": "dynamodb:Query",
+      "Resource": [
+        "arn:aws:dynamodb:ap-southeast-1:572805506601:table/AccessLog/index/LogInADay",
+        "arn:aws:dynamodb:ap-southeast-1:572805506601:table/AccessLog/index/byUserTime"
+      ]
+    },
+    {
+      "Sid": "ReadAccessLogStream",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:DescribeStream",
+        "dynamodb:GetRecords",
+        "dynamodb:GetShardIterator"
+      ],
+      "Resource": "arn:aws:dynamodb:ap-southeast-1:572805506601:table/AccessLog/stream/*"
+    },
+    {
+      "Sid": "ListStreams",
+      "Effect": "Allow",
+      "Action": "dynamodb:ListStreams",
+      "Resource": "*"
+    },
+    {
+      "Sid": "WriteAlerts",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:Query",
+        "dynamodb:PutItem"
+      ],
+      "Resource": "arn:aws:dynamodb:ap-southeast-1:572805506601:table/AnomalyAlert"
+    },
+    {
+      "Sid": "SendAlertEmail",
+      "Effect": "Allow",
+      "Action": "sns:Publish",
+      "Resource": "arn:aws:sns:ap-southeast-1:572805506601:securelearn-anomaly-alerts"
+    },
+    {
+      "Sid": "LockCognitoUser",
+      "Effect": "Allow",
+      "Action": [
+        "cognito-idp:ListUsers",
+        "cognito-idp:AdminDisableUser",
+        "cognito-idp:AdminUserGlobalSignOut"
+      ],
+      "Resource": "arn:aws:cognito-idp:ap-southeast-1:572805506601:userpool/ap-southeast-1_ocn23tg3K"
+    },
+    {
+      "Sid": "WriteRevokedUsers",
+      "Effect": "Allow",
+      "Action": "dynamodb:PutItem",
+      "Resource": "arn:aws:dynamodb:ap-southeast-1:572805506601:table/RevokedUsers"
+    }
+  ]
+}

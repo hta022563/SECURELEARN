@@ -210,6 +210,11 @@ public class AuthService {
             // (the frontend will drop the token regardless)
         }
     }
+    
+    public boolean isAccountEnabled(String email){
+        AdminGetUserResponse account = cognitoClient.adminGetUser(AdminGetUserRequest.builder().userPoolId(userPoolId).username(email).build());
+    return account.enabled();
+    }
 
     // -------------------------------------------------------------------------
     // Helpers

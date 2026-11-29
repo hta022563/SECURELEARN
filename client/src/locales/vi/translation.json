@@ -735,5 +735,8 @@
     "modal_btn_confirm": "Xác Nhận Thu Hồi",
     "toast_revoked_success": "Đã thu hồi toàn bộ quyền truy cập bài giảng của học viên {{id}} ({{email}})!",
     "toast_revoked_title": "Đã Thu Hồi Quyền"
+  },
+  "payment": {
+    "mock_notice": "Chế độ demo: bấm nút sẽ chuyển bạn đến dịch vụ thanh toán giả lập (mô phỏng MoMo). Không có tiền thật bị trừ."
   }
 }

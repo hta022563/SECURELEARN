@@ -36,6 +36,7 @@ import {
   assignCourseToSubject,
 } from '../services/subjectService';
 import CreateCourseModal from '../components/CreateCourseModal';
+import MockPaymentNotice from '../components/MockPaymentNotice';
 
 export default function SubjectLectures() {
   const { lang, subjectId } = useParams();
@@ -954,6 +955,10 @@ export default function SubjectLectures() {
                   <span>{t('catalog.modal_denied_policy')}</span>
                 </div>
               </>
+            )}
+
+            {isAuthenticated && !enrollmentPaymentInfo && (
+              <MockPaymentNotice price={blockedModalCourse?.Price ?? blockedModalCourse?.price} />
             )}
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 flex-wrap">

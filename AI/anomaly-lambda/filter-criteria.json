@@ -1,0 +1,1 @@
+{"Filters": [{"Pattern": "{\"eventName\":[\"INSERT\"],\"dynamodb\":{\"NewImage\":{\"actionType\":{\"S\":[\"PLAYBACK\",\"MANIFEST_REQUEST\",\"KEY_REQUEST\",\"SEGMENT_REQUEST\"]}}}}"}]}
