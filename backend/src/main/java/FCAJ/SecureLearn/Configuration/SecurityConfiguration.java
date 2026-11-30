@@ -104,6 +104,9 @@ public class SecurityConfiguration {
                 .requestMatchers(HttpMethod.GET, "/api/v1/lesson/*/playback").authenticated()
                 .requestMatchers(HttpMethod.GET, "/api/v1/lesson/*/segment/*").authenticated()
 
+                // Lesson notes — any logged-in user; NoteService checks enrollment and ownership
+                .requestMatchers("/api/v1/lesson/*/notes", "/api/v1/lesson/*/notes/*").authenticated()
+
                 // Rules 4–5: public read endpoints
                 .requestMatchers(HttpMethod.GET,  "/api/v1/allcourses").permitAll()
                 .requestMatchers(HttpMethod.GET,  "/api/v1/course/search").permitAll()
